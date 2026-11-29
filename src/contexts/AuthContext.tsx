@@ -145,17 +145,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return error?.message ?? null;
       },
 
-      signUp: async (name, email, password) => {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: { name, role: "customer" },
-          },
-        });
+        signUp: async (name, email, password) => {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { name, role: "customer" },
+          emailRedirectTo: `${window.location.origin}/`,
+        },
+      });
 
-        return error?.message ?? null;
-      },
+      return error?.message ?? null;
+    },
 
       requestPasswordReset: async (email) => {
         const { error } = await supabase.auth.resetPasswordForEmail(email, {

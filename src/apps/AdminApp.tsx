@@ -11,7 +11,6 @@ import {
   Package,
   Plus,
   Search,
-  Settings,
   ShoppingBag,
   Star,
   Truck,
@@ -45,8 +44,7 @@ type AdminSection =
   | "Payments"
   | "Reviews"
   | "Reports"
-  | "Users"
-  | "Settings";
+  | "Users";
 
 const nav = [
   ["Dashboard", LayoutDashboard],
@@ -59,7 +57,6 @@ const nav = [
   ["Reviews", Star],
   ["Reports", BarChart3],
   ["Users", UserRound],
-  ["Settings", Settings],
 ] as const;
 
 export function AdminApp({
@@ -69,7 +66,7 @@ export function AdminApp({
 }) {
   const { profile } = useAuth();
   const [section, setSection] = useState<AdminSection>(() => {
-    const allowed: AdminSection[] = ["Dashboard", "Products", "Add Product", "Orders", "Customers", "Riders", "Payments", "Reviews", "Reports", "Users", "Settings"];
+    const allowed: AdminSection[] = ["Dashboard", "Products", "Add Product", "Orders", "Customers", "Riders", "Payments", "Reviews", "Reports", "Users"];
     try {
       const saved = localStorage.getItem(`diane-admin-section:${profile?.id ?? "account"}`);
       if (saved && allowed.includes(saved as AdminSection)) return saved as AdminSection;
@@ -565,82 +562,6 @@ export function AdminApp({
           <PeopleTable title="Registered users" people={[...customers, ...riders]} />
         )}
 
-        {!loading && !error && section === "Settings" && (
-          <DataSection title="Store configuration" count={3}>
-            <div className="report-grid">
-              <article className="admin-panel">
-                <div className="panel-title">
-                  <div>
-                    <span className="eyebrow">STORE PROFILE</span>
-                    <h2>DIANE Clothing Shop</h2>
-                  </div>
-                  <ShoppingBag size={20} />
-                </div>
-                <p>Store identity currently used by the admin application.</p>
-                <div className="settings-readonly-row">
-                  <span>Store name</span><strong>DIANE Clothing Shop</strong>
-                </div>
-                <div className="settings-readonly-row">
-                  <span>Configuration mode</span><strong>View only</strong>
-                </div>
-              </article>
-
-              <article className="admin-panel">
-                <div className="panel-title">
-                  <div>
-                    <span className="eyebrow">ADMIN ACCOUNT</span>
-                    <h2>Account information</h2>
-                  </div>
-                  <UserRound size={20} />
-                </div>
-                <div className="settings-readonly-row">
-                  <span>Name</span><strong>{profile?.name || "Not available"}</strong>
-                </div>
-                <div className="settings-readonly-row">
-                  <span>Email</span><strong>{profile?.email || "Not available"}</strong>
-                </div>
-                <div className="settings-readonly-row">
-                  <span>Role</span><strong>{profile?.role || "Not available"}</strong>
-                </div>
-              </article>
-
-              <article className="admin-panel">
-                <div className="panel-title">
-                  <div>
-                    <span className="eyebrow">PAYMENT ACTIVITY</span>
-                    <h2>Methods recorded in orders</h2>
-                  </div>
-                  <CreditCard size={20} />
-                </div>
-                {Array.from(new Set(orders.map((order) => order.payment_method).filter(Boolean))).length ? (
-                  Array.from(new Set(orders.map((order) => order.payment_method).filter(Boolean))).map((method) => (
-                    <div className="settings-readonly-row" key={method}>
-                      <span>{method}</span><strong>Found in order records</strong>
-                    </div>
-                  ))
-                ) : (
-                  <p>No payment methods are available in the loaded order records.</p>
-                )}
-                <p>These are historical order values, not a list of payment methods that can currently be enabled or disabled.</p>
-              </article>
-
-              <article className="admin-panel">
-                <div className="panel-title">
-                  <div>
-                    <span className="eyebrow">DELIVERY CONFIGURATION</span>
-                    <h2>Delivery rules</h2>
-                  </div>
-                  <Truck size={20} />
-                </div>
-                <p>The current supplied backend schema does not expose an authorized store delivery-settings record. Existing order and rider workflows are left unchanged.</p>
-                <div className="settings-readonly-row">
-                  <span>Editable delivery fee</span><strong>Not configured here</strong>
-                </div>
-              </article>
-            </div>
-            <p className="settings-footnote">Read-only overview. No settings are saved or changed from this page.</p>
-          </DataSection>
-        )}
       </main>
       {notice && (
         <div className="toast" role="status">

@@ -24,6 +24,7 @@ export function CustomerProfile({
   onNotice,
   onLogout,
   initialTab = "info",
+  onTabChange,
 }: {
   orders: Order[];
   products: Product[];
@@ -33,6 +34,7 @@ export function CustomerProfile({
   onNotice: (message: string) => void;
   onLogout: () => Promise<void>;
   initialTab?: ProfileTab;
+  onTabChange: (tab: ProfileTab) => void;
 }) {
   const { user, profile, refreshProfile } = useAuth();
   const [tab, setTab] = useState<ProfileTab>("info");
@@ -195,8 +197,13 @@ export function CustomerProfile({
         ].map(([key, Icon, label]) => (
           <button
             key={String(key)}
+            type="button"
             className={tab === key ? "active" : ""}
-            onClick={() => setTab(key as ProfileTab)}
+            onClick={() => {
+              const nextTab = key as ProfileTab;
+              setTab(nextTab);
+              onTabChange(nextTab);
+            }}
           >
             <Icon size={15} /> {String(label)}
           </button>

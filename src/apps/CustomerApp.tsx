@@ -46,9 +46,25 @@ export function CustomerApp({
   const { user } = useAuth();
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroTouchStart, setHeroTouchStart] = useState<number | null>(null);
-  // Start each fresh CustomerApp session on the Shop Home page.
-  // The last visited page is intentionally not restored after a new login.
-  const [view, setView] = useState<CustomerView>("home");
+  // Restore the last customer page if this component is remounted or the
+  // page is refreshed. Fall back to Shop Home for a new customer session.
+  const [view, setView] = useState<CustomerView>(() => {
+    try {
+      const saved = localStorage.getItem(`diane-customer-view:${user?.id ?? "guest"}`);
+     
+      if (
+        saved === "home" ||
+        saved === "categories" ||
+        saved === "wishlist" ||
+        saved === "cart" ||
+        saved === "profile"
+      ) {
+        return saved;
+      }
+
+    } catch { /* Start on Shop Home when browser storage is unavailable. */ }
+    return "home";
+  });
 
   useEffect(() => {
     try {
@@ -554,16 +570,17 @@ export function CustomerApp({
                 </button>
               </div>
             ) : (
-              <CustomerProfile
-                orders={orders}
-                products={products}
-                initialTab={profileInitialTab}
-                wishlist={wishlist}
-                onOpenProduct={setSelected}
-                onRefreshOrders={refreshCustomerData}
-                onNotice={setNotice}
-                onLogout={onLogout}
-              />
+            <CustomerProfile
+              orders={orders}
+              products={products}
+              initialTab={profileInitialTab}
+              onTabChange={setProfileInitialTab}
+              wishlist={wishlist}
+              onOpenProduct={setSelected}
+              onRefreshOrders={refreshCustomerData}
+              onNotice={setNotice}
+              onLogout={onLogout}
+            />
             )}
           </section>
         )}
@@ -580,11 +597,15 @@ export function CustomerApp({
           <button
             key={String(key)}
             className={view === key ? "active" : ""}
-            onClick={() => {
-              const nextView = key as CustomerView;
-              if (nextView === "home" || nextView === "categories") setCategory("All");
-              setView(nextView);
-            }}
+          onClick={() => {
+            const nextView = key as CustomerView;
+
+            if (nextView === "home" || nextView === "categories") {
+              setCategory("All");
+            }
+
+            setView(nextView);
+          }}
           >
             <Icon size={20} />
             <span>{String(label)}</span>

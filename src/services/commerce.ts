@@ -391,7 +391,7 @@ export async function uploadProductImage(file: File) {
   if (!allowed.includes(file.type)) throw new Error("Only JPG, PNG, and WEBP images are allowed.");
   if (file.size > 5 * 1024 * 1024) throw new Error("Each image must be 5 MB or smaller.");
   const extension = file.name.split(".").pop()?.toLowerCase() || "jpg";
-  const path = `product-${crypto.randomUUID()}.${extension}`;
+  const path = `product-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.${extension}`;
   const result = await supabase.storage
     .from("product-images")
     .upload(path, file, { cacheControl: "3600", upsert: false, contentType: file.type });
