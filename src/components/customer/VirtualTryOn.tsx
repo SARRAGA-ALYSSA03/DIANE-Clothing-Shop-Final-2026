@@ -99,6 +99,7 @@ function drawGarmentFit(
   maxHeight: number,
   widthScale = 1,
   verticalAlign: "top" | "center" = "center",
+  rotationRadians = 0,
 ) {
   if (!garment.naturalWidth || !garment.naturalHeight) return;
 
@@ -109,17 +110,26 @@ function drawGarmentFit(
   const drawX = x + (maxWidth - drawWidth) / 2;
   const drawY = verticalAlign === "top" ? y : y + (maxHeight - drawHeight) / 2;
 
+  // Rotate the transparent garment with the wearer's shoulder/hip line.
+  // This keeps the overlay from looking detached when the person is slightly
+  // leaning, while preserving the garment PNG's original proportions.
+  const centerX = x + maxWidth / 2;
+  const centerY = drawY + drawHeight / 2;
+  context.save();
+  context.translate(centerX, centerY);
+  context.rotate(rotationRadians);
   context.drawImage(
     garment,
     bounds.x,
     bounds.y,
     bounds.width,
     bounds.height,
-    drawX,
-    drawY,
+    drawX - centerX,
+    drawY - centerY,
     drawWidth,
     drawHeight,
   );
+  context.restore();
 }
 
 /**
@@ -461,6 +471,14 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
           const torsoLength = Math.max(1, hipY - shoulderY);
           const shoulderWidth = distance(leftShoulder, rightShoulder) * 1.85;
           const landmarkHipWidth = distance(leftHip, rightHip) * 2.15;
+          const shoulderAngle = Math.atan2(
+            (rightShoulder.y - leftShoulder.y) * canvas.height,
+            (rightShoulder.x - leftShoulder.x) * canvas.width,
+          );
+          const hipAngle = Math.atan2(
+            (rightHip.y - leftHip.y) * canvas.height,
+            (rightHip.x - leftHip.x) * canvas.width,
+          );
           const torsoCenterX = centerX * 0.65 + hipX * 0.35;
           const bustY = shoulderY + torsoLength * 0.24;
           const waistY = shoulderY + torsoLength * 0.76;
@@ -519,6 +537,7 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
               bottomHeight,
               bottomWidthScale,
               "top",
+              hipAngle,
             );
             updateStatus(isPants
               ? "Tracking your waist and legs."
@@ -542,14 +561,19 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
               dressHeight,
               dressFitScale,
               "top",
+              shoulderAngle,
             );
             updateStatus("Tracking your shoulders, waist, and lower body.");
           } else {
-            // Tops use the live bust and waist silhouette estimates, with shoulder
-            // landmarks as a fallback when segmentation is unavailable.
-            const topY = shoulderY - torsoLength * 0.06;
-            const topHeight = Math.max(torsoLength * 1.18, shoulderWidth * 0.9);
-            const topWidth = Math.max(shoulderWidth * 1.04, bustWidth * 1.1, waistWidth * 1.02);
+            // TOPS FITTING — prioritize shoulder landmarks.
+            // Avoid segmentation width because arms can inflate measurements.
+
+            const topY = shoulderY - torsoLength * 0.015;
+            const topWidth = shoulderWidth * 0.95;
+            const topHeight = Math.max(
+              torsoLength * 1.05,
+              shoulderWidth * 0.72,
+            );
 
             drawGarmentFit(
               context,
@@ -558,9 +582,11 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
               topY,
               topWidth,
               topHeight,
-              topFitScale,
+              1.0,
               "top",
+              shoulderAngle,
             );
+
             updateStatus("Tracking your shoulders and upper body.");
           }
 

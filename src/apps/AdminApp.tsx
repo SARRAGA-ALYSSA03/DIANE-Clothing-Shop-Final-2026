@@ -90,6 +90,7 @@ export function AdminApp({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [notificationOpen, setNotificationOpen] = useState(false);
   const [notice, setNotice] = useState("");
 
   // Keep the mobile navigation drawer self-contained and dismissible.
@@ -183,6 +184,99 @@ export function AdminApp({
     [orders, query],
   );
 
+  // Search across the records already loaded for the admin dashboard.
+  const searchResults = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return [];
+
+    return [
+      ...orders
+        .filter((order) =>
+          `${order.id} ${order.full_name} ${order.status} ${order.payment_method} ${order.payment_status}`
+            .toLowerCase()
+            .includes(term),
+        )
+        .map((order) => ({
+          key: `order-${order.id}`,
+          title: `Order #${order.id.slice(0, 8).toUpperCase()}`,
+          detail: `${order.full_name} · ${order.status}`,
+          section: "Orders" as AdminSection,
+        })),
+      ...products
+        .filter((product) =>
+          `${product.name} ${product.category ?? ""} ${product.id}`.toLowerCase().includes(term),
+        )
+        .map((product) => ({
+          key: `product-${product.id}`,
+          title: product.name,
+          detail: `Product · ${product.category ?? "Uncategorized"}`,
+          section: "Products" as AdminSection,
+        })),
+      ...customers
+        .filter((person) =>
+          `${person.name} ${person.email} ${person.phone ?? ""}`.toLowerCase().includes(term),
+        )
+        .map((person) => ({
+          key: `customer-${person.id}`,
+          title: person.name,
+          detail: `Customer · ${person.email}`,
+          section: "Customers" as AdminSection,
+        })),
+      ...riders
+        .filter((person) =>
+          `${person.name} ${person.email} ${person.phone ?? ""}`.toLowerCase().includes(term),
+        )
+        .map((person) => ({
+          key: `rider-${person.id}`,
+          title: person.name,
+          detail: `Rider · ${person.email}`,
+          section: "Riders" as AdminSection,
+        })),
+    ].slice(0, 8);
+  }, [query, orders, products, customers, riders]);
+
+  // Notifications are based on current Supabase-backed admin records, not demo data.
+  const notifications = useMemo(() => {
+    const items = [
+      ...orders
+        .filter((order) => order.status === "Processing")
+        .map((order) => ({
+          key: `processing-${order.id}`,
+          title: "Order needs review",
+          detail: `Order #${order.id.slice(0, 8).toUpperCase()} · ${order.full_name}`,
+          section: "Orders" as AdminSection,
+        })),
+      ...orders
+        .filter((order) => {
+          const payment = String(order.payment_status ?? "").toLowerCase();
+          return payment === "pending" || payment === "unpaid";
+        })
+        .map((order) => ({
+          key: `payment-${order.id}`,
+          title: "Payment pending",
+          detail: `Order #${order.id.slice(0, 8).toUpperCase()} · ${order.payment_method}`,
+          section: "Payments" as AdminSection,
+        })),
+      ...products
+        .filter((product) => Number(product.stock) < 5)
+        .map((product) => ({
+          key: `stock-${product.id}`,
+          title: "Low product stock",
+          detail: `${product.name} · ${product.stock} left`,
+          section: "Products" as AdminSection,
+        })),
+      ...orders
+        .filter((order) => order.status === "Out for Delivery")
+        .map((order) => ({
+          key: `delivery-${order.id}`,
+          title: "Order out for delivery",
+          detail: `Order #${order.id.slice(0, 8).toUpperCase()} · ${order.full_name}`,
+          section: "Orders" as AdminSection,
+        })),
+    ];
+    return items.slice(0, 8);
+  }, [orders, products]);
+
   const handleLogout = async () => {
     setAccountMenuOpen(false);
     setMobileMenuOpen(false);
@@ -228,6 +322,7 @@ export function AdminApp({
                 setSection(label);
                 setMobileMenuOpen(false);
                 setAccountMenuOpen(false);
+                setNotificationOpen(false);
               }}
             >
               <Icon size={19} />
@@ -261,17 +356,168 @@ export function AdminApp({
             <h1>{section}</h1>
           </div>
           <div className="admin-topbar__actions">
-            <label>
-              <Search size={17} />
-              <input
-                placeholder="Search store records"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            <button className="icon-button">
-              <Bell size={19} />
-            </button>
+            <div className="admin-search-wrap" style={{ position: "relative" }}>
+              <label>
+                <Search size={17} />
+                <input
+                  type="search"
+                  aria-label="Search store records"
+                  placeholder="Search store records"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onFocus={() => setNotificationOpen(false)}
+                />
+              </label>
+              {query.trim() && (
+                <div
+                  className="admin-search-results"
+                  role="listbox"
+                  aria-label="Search results"
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 8px)",
+                    right: 0,
+                    zIndex: 30,
+                    width: "min(360px, 86vw)",
+                    maxHeight: 360,
+                    overflowY: "auto",
+                    background: "#fff",
+                    border: "1px solid #deded8",
+                    boxShadow: "0 12px 30px rgba(0,0,0,.12)",
+                    padding: 8,
+                  }}
+                >
+                  {searchResults.length ? searchResults.map((result) => (
+                    <button
+                      key={result.key}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      onClick={() => {
+                        setSection(result.section);
+                        setQuery("");
+                        setMobileMenuOpen(false);
+                      }}
+                      style={{
+                        display: "block",
+                        width: "100%",
+                        textAlign: "left",
+                        border: 0,
+                        background: "transparent",
+                        padding: "10px 12px",
+                        cursor: "pointer",
+                        color: "#171717",
+                      }}
+                    >
+                      <strong style={{ display: "block", fontSize: 13 }}>{result.title}</strong>
+                      <span style={{ display: "block", marginTop: 3, fontSize: 11, color: "#777" }}>{result.detail}</span>
+                    </button>
+                  )) : (
+                    <p style={{ margin: 0, padding: 12, fontSize: 12, color: "#777" }}>
+                      No matching store records found.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="admin-notification-wrap" style={{ position: "relative" }}>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Admin notifications"
+                aria-haspopup="true"
+                aria-expanded={notificationOpen}
+                onClick={() => {
+                  setNotificationOpen((open) => !open);
+                  setQuery("");
+                  setAccountMenuOpen(false);
+                }}
+              >
+                <Bell size={19} />
+                {notifications.length > 0 && (
+                  <span
+                    aria-label={`${notifications.length} notifications`}
+                    style={{
+                      position: "absolute",
+                      top: 2,
+                      right: 2,
+                      minWidth: 15,
+                      height: 15,
+                      borderRadius: 99,
+                      background: "#a52b2b",
+                      color: "#fff",
+                      fontSize: 9,
+                      lineHeight: "15px",
+                      textAlign: "center",
+                      padding: "0 3px",
+                    }}
+                  >
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
+              {notificationOpen && (
+                <div
+                  className="admin-notification-panel"
+                  role="dialog"
+                  aria-label="Admin notifications"
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 10px)",
+                    right: 0,
+                    zIndex: 35,
+                    width: "min(340px, 86vw)",
+                    maxHeight: 380,
+                    overflowY: "auto",
+                    background: "#fff",
+                    border: "1px solid #deded8",
+                    boxShadow: "0 12px 30px rgba(0,0,0,.14)",
+                    padding: 16,
+                    color: "#171717",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 10 }}>
+                    <strong style={{ fontSize: 14 }}>Notifications</strong>
+                    <button
+                      type="button"
+                      aria-label="Close notifications"
+                      onClick={() => setNotificationOpen(false)}
+                      style={{ border: 0, background: "transparent", cursor: "pointer", fontSize: 20, lineHeight: 1 }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {notifications.length ? notifications.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setSection(item.section);
+                        setNotificationOpen(false);
+                      }}
+                      style={{
+                        display: "block",
+                        width: "100%",
+                        textAlign: "left",
+                        border: 0,
+                        borderTop: "1px solid #eee",
+                        background: "transparent",
+                        padding: "11px 2px",
+                        cursor: "pointer",
+                        color: "#171717",
+                      }}
+                    >
+                      <strong style={{ display: "block", fontSize: 12 }}>{item.title}</strong>
+                      <span style={{ display: "block", marginTop: 3, fontSize: 11, color: "#777" }}>{item.detail}</span>
+                    </button>
+                  )) : (
+                    <p style={{ margin: 0, padding: "12px 0", fontSize: 12, color: "#777" }}>
+                      You're all caught up. No admin notifications right now.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
             <div className={`admin-account-wrap ${accountMenuOpen ? "is-open" : ""}`}>
               <button
                 className="admin-account"
