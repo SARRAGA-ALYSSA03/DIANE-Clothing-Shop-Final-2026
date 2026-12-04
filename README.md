@@ -1,6 +1,14 @@
 # DIANE Clothing Shop
 
-A web-based clothing shop with Customer, Admin, and Rider portals, integrated with Supabase for backend services and database management.
+A web-based clothing shop with Customer, Admin, and Rider portals, a live camera Virtual Try-On, and an Android app build, integrated with Supabase for backend services and database management.
+
+**Developed by:** Lee Diane Manto, Ritchelyn Roquero, and Alyssa Sarraga
+BS Information Technology, ACLC College of Mandaue
+
+## Live System and APK
+
+- **Android APK:** download `app-debug.apk` from the [Releases page](https://github.com/SARRAGA-ALYSSA03/DIANE-Clothing-Shop-Final-2026/releases).
+- **Web version:** run locally with the steps in [Installation and Setup](#installation-and-setup).
 
 ## Project Overview
 
@@ -34,10 +42,18 @@ The system includes product browsing, shopping cart, checkout, demo payment proc
 - View delivery-related order details.
 - Confirm completed deliveries by updating the delivery status to Delivered.
 
-### Virtual Try-On
-- Access the live camera-based Virtual Try-On feature.
-- Use body and pose tracking for garment positioning.
-- Preview supported clothing products through the camera.
+### Live Virtual Try-On
+- Opens from a product's details page using the device camera.
+- On-device pose tracking with MediaPipe Pose Landmarker; no camera image is uploaded.
+- Measures each product's transparent try-on image and fits it to the wearer's shoulders, waist, and hips.
+- Supports tops, outerwear, dresses, pants, shorts, and skirts.
+- Smooths landmark noise to reduce shaking, and keeps the garment in place during brief tracking loss.
+- For tops and outerwear, only the shoulders need to be visible (for example, when seated at a desk).
+- Shows the shopper's hands in front of the garment when they cross the body.
+- Zoom controls from "Full" (whole camera frame) up to 2x.
+- The try-on stays open when switching browser tabs and resumes tracking on return.
+
+**How to use:** open a product with a try-on image, select **Live Virtual Try-On**, press **Start Camera**, allow camera access, and stand 2 to 3 steps back in good lighting so your shoulders (and hips, for bottoms and dresses) are visible.
 
 ## Technologies Used
 
@@ -49,7 +65,7 @@ The system includes product browsing, shopping cart, checkout, demo payment proc
 - Supabase Authentication
 - Supabase Database
 - Supabase Storage
-- MediaPipe Tasks Vision
+- MediaPipe Tasks Vision (Pose Landmarker)
 - Capacitor 8
 - Lucide React
 
@@ -58,7 +74,7 @@ The system includes product browsing, shopping cart, checkout, demo payment proc
 Before installing the project, prepare the following:
 
 - Node.js
-- pnpm package manager
+- pnpm or npm package manager
 - Visual Studio Code or another code editor
 - Internet connection
 - Existing DIANE Supabase project credentials
@@ -84,6 +100,8 @@ Open the folder using Visual Studio Code.
 ```bash
 pnpm install
 ```
+
+If you use npm instead of pnpm, run `npm install`, and use `npm run dev` and `npm run build` in the steps below.
 
 ### 4. Configure Supabase
 
@@ -128,6 +146,35 @@ To preview the production build locally:
 pnpm preview
 ```
 
+## Build the Android APK
+
+The Android app is built with Capacitor 8 from the same web code. You need Android Studio (with the Android SDK) installed.
+
+1. Build the web app:
+
+```bash
+npm run build
+```
+
+2. Copy the build into the Android project:
+
+```bash
+npx cap sync android
+```
+
+3. Build the APK, either from the command line:
+
+```bash
+cd android
+.\gradlew assembleDebug
+```
+
+or in Android Studio: run `npx cap open android`, wait for Gradle sync, then choose **Build > Generate App Bundles or APKs > Generate APKs**.
+
+4. The APK is created at `android/app/build/outputs/apk/debug/app-debug.apk`. Copy it to an Android phone, allow installing unknown apps, and install it.
+
+The app requests camera permission when the Live Virtual Try-On starts. An internet connection is needed for Supabase and to download the pose tracking model on first use.
+
 ## Supabase Configuration
 
 The application uses the existing Supabase project for authentication, database operations, and storage.
@@ -157,8 +204,12 @@ Do not place the service-role key in frontend code.
 ## Important Notes and Limitations
 
 - GCash and Maya are demonstration payment options for academic project purposes. They are not connected to real payment gateway processing.
-- Live camera access requires HTTPS or localhost.
+- Live camera access requires HTTPS, localhost, or the Android app.
 - An ordinary HTTP LAN address does not provide the secure camera context required by browsers.
+- The Live Virtual Try-On is a 2D overlay of the product image, not 3D cloth simulation. Sleeves do not follow raised arms.
+- Try-on tracking is less stable in dim light or when the body is partly hidden.
+- Try-on sizing comes from camera proportions, not real body measurements, so it cannot recommend an exact size.
+- Try-on images must be transparent PNG cut-outs. An image with a solid background shows as a rectangle.
 - Back and side product views depend on separately uploaded product images. Missing views are not automatically duplicated.
 - Cart color selection is currently browser-side only.
 - Some rider account management operations require the Admin Rider Management Edge Function to be deployed.
@@ -197,4 +248,4 @@ https://github.com/SARRAGA-ALYSSA03/DIANE-Clothing-Shop-Final-2026
 
 ## Project Purpose
 
-DIANE Clothing Shop was developed as an academic project to demonstrate the implementation of a web-based clothing shop with integrated customer shopping, administrative management, delivery operations, online database services, and Virtual Try-On functionality.
+DIANE Clothing Shop was developed by Lee Diane Manto, Ritchelyn Roquero, and Alyssa Sarraga as an academic project to demonstrate the implementation of a web-based clothing shop with integrated customer shopping, administrative management, delivery operations, online database services, and Virtual Try-On functionality.
