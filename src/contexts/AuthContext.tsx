@@ -1,4 +1,3 @@
-
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
@@ -30,6 +29,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     let hydrationSequence = 0;
+    // The user whose profile is currently loaded. Supabase re-emits auth events
+    // (SIGNED_IN / TOKEN_REFRESHED) for the SAME user when a hidden browser tab
+    // becomes visible again. Showing the full-screen loading state for those
+    // events unmounted the whole customer app, which closed the live try-on
+    // modal and stopped the camera. Only block the UI for a different user.
+    let hydratedUserId: string | null = null;
 
     const hydrate = async (nextSession: Session | null) => {
       if (!active) return;
@@ -38,21 +43,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(nextSession);
 
       if (!nextSession?.user) {
+        hydratedUserId = null;
         setProfile(null);
         setLoading(false);
         return;
       }
 
-      setLoading(true);
+      const sameUser = hydratedUserId === nextSession.user.id;
+      if (!sameUser) setLoading(true);
 
       try {
         const result = await getProfile(nextSession.user.id);
 
         if (active && requestSequence === hydrationSequence) {
-          setProfile(result.error ? null : result.data ?? null);
+          if (!result.error) {
+            setProfile(result.data ?? null);
+            hydratedUserId = nextSession.user.id;
+          } else if (!sameUser) {
+            // A background refresh that fails keeps the already-loaded profile.
+            setProfile(null);
+          }
         }
       } catch {
-        if (active && requestSequence === hydrationSequence) {
+        if (active && requestSequence === hydrationSequence && !sameUser) {
           setProfile(null);
         }
       } finally {

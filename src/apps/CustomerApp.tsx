@@ -84,6 +84,22 @@ export function CustomerApp({
     } catch { /* Product restoration is optional if browser storage is unavailable. */ }
   }, [selected, user?.id]);
 
+  // Remember an open live try-on so a genuine page reload reopens it for the
+  // same product (the camera itself always waits for the shopper to press Start).
+  const tryOnStorageKey = `diane-customer-tryon:${user?.id ?? "guest"}`;
+  const openTryOn = (product: Product) => {
+    try {
+      localStorage.setItem(tryOnStorageKey, product.id);
+    } catch { /* Try-on restoration is optional if browser storage is unavailable. */ }
+    setTryOn(product);
+  };
+  const closeTryOn = () => {
+    try {
+      localStorage.removeItem(tryOnStorageKey);
+    } catch { /* Ignore unavailable browser storage. */ }
+    setTryOn(null);
+  };
+
   const closeSelectedProduct = () => {
     try {
       localStorage.removeItem(`diane-customer-product:${user?.id ?? "guest"}`);
@@ -138,6 +154,13 @@ export function CustomerApp({
             const savedProduct = loadedProducts.find((item) => item.id === savedProductId);
             if (savedProduct) setSelected(savedProduct);
             else localStorage.removeItem(productStorageKey);
+          }
+          const tryOnKey = `diane-customer-tryon:${user?.id ?? "guest"}`;
+          const savedTryOnId = localStorage.getItem(tryOnKey);
+          if (savedTryOnId) {
+            const savedTryOn = loadedProducts.find((item) => item.id === savedTryOnId);
+            if (savedTryOn?.tryon_image) setTryOn(savedTryOn);
+            else localStorage.removeItem(tryOnKey);
           }
         } catch { /* Product restoration is optional if browser storage is unavailable. */ }
       }
@@ -620,7 +643,7 @@ export function CustomerApp({
           onClose={closeSelectedProduct}
           onWishlist={() => void toggleWishlist(selected.id)}
           onAddToCart={(size, color) => addToCart(selected, size, color)}
-          onTryOn={() => setTryOn(selected)}
+          onTryOn={() => openTryOn(selected)}
         />
       )}
 
@@ -637,12 +660,12 @@ export function CustomerApp({
         />
       )}
 
-          {tryOn?.tryon_image && (
+      {tryOn?.tryon_image && (
         <VirtualTryOn
           garmentUrl={tryOn.tryon_image}
           productName={tryOn.name}
           category={tryOn.category ?? ""}
-          onClose={() => setTryOn(null)}
+          onClose={closeTryOn}
         />
       )}
 

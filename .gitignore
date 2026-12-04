@@ -23,3 +23,6 @@ logs/
 .idea/
 !.env.example
 
+
+# Supabase CLI local state (project config in supabase/config.toml stays tracked)
+supabase/.temp/

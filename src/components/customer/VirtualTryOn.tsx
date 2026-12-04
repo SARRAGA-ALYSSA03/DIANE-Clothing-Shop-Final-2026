@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, CameraOff, Move, ShieldCheck, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
-import { FilesetResolver, PoseLandmarker } from "@mediapipe/tasks-vision";
+import { FilesetResolver, PoseLandmarker, type PoseLandmarkerResult } from "@mediapipe/tasks-vision";
+import {
+  computeLowerBodyFit,
+  computeUpperBodyFit,
+  drawGarmentRect,
+  drawGarmentWarp,
+  getGarmentProfile,
+  getSilhouetteWidthAtY,
+  imageTilt,
+  type BodyFrame,
+} from "./tryOnFit";
 
 interface TryOnProps {
   garmentUrl: string;
@@ -10,168 +20,21 @@ interface TryOnProps {
   onClose: () => void;
 }
 
-interface GarmentBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-const garmentBoundsCache = new WeakMap<HTMLImageElement, GarmentBounds>();
-
+/** Landmark visibility needed to START showing the overlay, and to KEEP showing it once locked on. */
+const START_VISIBILITY = 0.4;
+const KEEP_VISIBILITY = 0.2;
+/** Arms must be clearly visible before they change the garment or are drawn over it. */
+const ARM_VISIBILITY = 0.55;
+/** Consecutive frame errors tolerated before the camera is stopped. */
+const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
 /**
- * Find the visible, non-transparent part of a garment PNG. The supplied DIANE
- * overlays use a 1414 x 2000 canvas with large transparent margins, so fitting
- * the entire canvas makes the clothing itself look much too small.
+ * Frames a locked-on pose may fail the visibility/plausibility checks before
+ * the overlay is hidden. Bridges brief detection dropouts (a hand passing in
+ * front, motion blur, a dim room) without flicker; ~0.5 s at 30 fps.
  */
-function getVisibleGarmentBounds(garment: HTMLImageElement): GarmentBounds {
-  const cached = garmentBoundsCache.get(garment);
-  if (cached) return cached;
-
-  const imageWidth = garment.naturalWidth;
-  const imageHeight = garment.naturalHeight;
-  const fullImage = { x: 0, y: 0, width: imageWidth, height: imageHeight };
-  if (!imageWidth || !imageHeight) return fullImage;
-
-  const scanCanvas = document.createElement("canvas");
-  scanCanvas.width = imageWidth;
-  scanCanvas.height = imageHeight;
-  const scanContext = scanCanvas.getContext("2d", { willReadFrequently: true });
-  if (!scanContext) {
-    garmentBoundsCache.set(garment, fullImage);
-    return fullImage;
-  }
-
-  try {
-    scanContext.drawImage(garment, 0, 0);
-    const pixels = scanContext.getImageData(0, 0, imageWidth, imageHeight).data;
-    let minX = imageWidth;
-    let minY = imageHeight;
-    let maxX = -1;
-    let maxY = -1;
-    const alphaThreshold = 8;
-
-    for (let y = 0; y < imageHeight; y += 1) {
-      for (let x = 0; x < imageWidth; x += 1) {
-        const alpha = pixels[(y * imageWidth + x) * 4 + 3];
-        if (alpha > alphaThreshold) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    if (maxX < minX || maxY < minY) {
-      garmentBoundsCache.set(garment, fullImage);
-      return fullImage;
-    }
-
-    // Keep a small transparent safety margin so soft garment edges are not clipped.
-    const paddingX = Math.round((maxX - minX + 1) * 0.025);
-    const paddingY = Math.round((maxY - minY + 1) * 0.025);
-    const left = Math.max(0, minX - paddingX);
-    const top = Math.max(0, minY - paddingY);
-    const right = Math.min(imageWidth, maxX + 1 + paddingX);
-    const bottom = Math.min(imageHeight, maxY + 1 + paddingY);
-    const bounds = { x: left, y: top, width: right - left, height: bottom - top };
-    garmentBoundsCache.set(garment, bounds);
-    return bounds;
-  } catch {
-    // If the remote image does not permit pixel inspection, retain the original
-    // image as a safe fallback rather than stopping the live try-on camera.
-    garmentBoundsCache.set(garment, fullImage);
-    return fullImage;
-  } finally {
-    scanCanvas.width = 0;
-    scanCanvas.height = 0;
-  }
-}
-
-/** Draw only the visible garment pixels inside a body-aligned box, preserving proportions. */
-function drawGarmentFit(
-  context: CanvasRenderingContext2D,
-  garment: HTMLImageElement,
-  x: number,
-  y: number,
-  maxWidth: number,
-  maxHeight: number,
-  widthScale = 1,
-  verticalAlign: "top" | "center" = "center",
-  rotationRadians = 0,
-) {
-  if (!garment.naturalWidth || !garment.naturalHeight) return;
-
-  const bounds = getVisibleGarmentBounds(garment);
-  const scale = Math.min(maxWidth / bounds.width, maxHeight / bounds.height);
-  const drawWidth = bounds.width * scale * widthScale;
-  const drawHeight = bounds.height * scale;
-  const drawX = x + (maxWidth - drawWidth) / 2;
-  const drawY = verticalAlign === "top" ? y : y + (maxHeight - drawHeight) / 2;
-
-  // Rotate the transparent garment with the wearer's shoulder/hip line.
-  // This keeps the overlay from looking detached when the person is slightly
-  // leaning, while preserving the garment PNG's original proportions.
-  const centerX = x + maxWidth / 2;
-  const centerY = drawY + drawHeight / 2;
-  context.save();
-  context.translate(centerX, centerY);
-  context.rotate(rotationRadians);
-  context.drawImage(
-    garment,
-    bounds.x,
-    bounds.y,
-    bounds.width,
-    bounds.height,
-    drawX - centerX,
-    drawY - centerY,
-    drawWidth,
-    drawHeight,
-  );
-  context.restore();
-}
-
-/**
- * Estimate the visible body silhouette width at a normalized vertical position.
- * This is a relative pixel estimate, not a centimeter measurement. We measure
- * the connected foreground around the torso center to avoid including the room.
- */
-function getSilhouetteWidthAtY(
-  maskCanvas: HTMLCanvasElement | null,
-  normalizedY: number,
-  normalizedCenterX: number,
-): number | null {
-  if (!maskCanvas || !maskCanvas.width || !maskCanvas.height) return null;
-
-  const y = Math.max(0, Math.min(maskCanvas.height - 1, Math.round(normalizedY * (maskCanvas.height - 1))));
-  const centerX = Math.max(0, Math.min(maskCanvas.width - 1, Math.round(normalizedCenterX * (maskCanvas.width - 1))));
-  const context = maskCanvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return null;
-
-  try {
-    const row = context.getImageData(0, y, maskCanvas.width, 1).data;
-    const isPerson = (x: number) => row[x * 4 + 3] > 72;
-    const searchRadius = Math.max(8, Math.round(maskCanvas.width * 0.18));
-    let seed = -1;
-    for (let offset = 0; offset <= searchRadius; offset += 1) {
-      const left = centerX - offset;
-      const right = centerX + offset;
-      if (left >= 0 && isPerson(left)) { seed = left; break; }
-      if (right < maskCanvas.width && isPerson(right)) { seed = right; break; }
-    }
-    if (seed < 0) return null;
-
-    let left = seed;
-    let right = seed;
-    while (left > 0 && isPerson(left - 1)) left -= 1;
-    while (right < maskCanvas.width - 1 && isPerson(right + 1)) right += 1;
-    const widthFraction = (right - left + 1) / maskCanvas.width;
-    return widthFraction > 0.025 && widthFraction < 0.9 ? widthFraction : null;
-  } catch {
-    return null;
-  }
-}
+const LOST_POSE_GRACE_FRAMES = 15;
+/** Ignore shoulder/hip lean smaller than this (radians) so a straight stance draws straight. */
+const TILT_DEADBAND = 0.04;
 
 const setOfSecureCameraErrors: Record<string, string> = {
   NotAllowedError: "Camera permission was denied. Allow camera access in your browser settings and try again.",
@@ -217,18 +80,30 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
   const frameRef = useRef<number | null>(null);
   const garmentRef = useRef<HTMLImageElement | null>(null);
+  const garmentErrorRef = useRef<string | null>(null);
+  // The frame loop and the visibility handler are created once, so they read
+  // the latest props through this ref instead of a stale first-render closure.
+  const propsRef = useRef({ category, productName });
+  propsRef.current = { category, productName };
   // Smooth small frame-to-frame landmark changes so garments do not jitter.
   const smoothedLandmarksRef = useRef<Array<{ x: number; y: number; visibility?: number }> | null>(null);
+  const lastPoseAtRef = useRef(0);
+  // True while the overlay is locked onto a reliable pose (visibility hysteresis).
+  const poseLockedRef = useRef(false);
+  const lostFramesRef = useRef(0);
+  const errorCountRef = useRef(0);
   const segmentationCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const personLayerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const armMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const segmentationUpdatedAtRef = useRef(0);
+  const smoothedFitRef = useRef<Record<string, number>>({});
   const startInProgressRef = useRef(false);
   const isMountedRef = useRef(false);
   const statusRef = useRef("Camera is off. Start when you are ready.");
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState(statusRef.current);
+  const [garmentError, setGarmentError] = useState<string | null>(null);
   const [cameraZoom, setCameraZoom] = useState(1);
   const [hardwareZoomRange, setHardwareZoomRange] = useState<{ min: number; max: number } | null>(null);
   const [hardwareZoomActive, setHardwareZoomActive] = useState(false);
@@ -238,6 +113,24 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
       statusRef.current = message;
       setStatus(message);
     }
+  };
+
+  const smoothFitMeasurement = (key: string, value: number, amount = 0.24) => {
+    const previous = smoothedFitRef.current[key];
+    const smoothed = previous === undefined ? value : previous + (value - previous) * amount;
+    smoothedFitRef.current[key] = smoothed;
+    return smoothed;
+  };
+
+  /** Forget old pose/fit history so the overlay does not jump from stale data after a pause. */
+  const resetTrackingState = () => {
+    smoothedLandmarksRef.current = null;
+    smoothedFitRef.current = {};
+    lastPoseAtRef.current = 0;
+    poseLockedRef.current = false;
+    lostFramesRef.current = 0;
+    segmentationUpdatedAtRef.current = 0;
+    errorCountRef.current = 0;
   };
 
   const stopCamera = (updateUi = true) => {
@@ -252,8 +145,7 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
     }
     landmarkerRef.current?.close();
     landmarkerRef.current = null;
-    smoothedLandmarksRef.current = null;
-    segmentationUpdatedAtRef.current = 0;
+    resetTrackingState();
     [segmentationCanvasRef, personLayerCanvasRef, armMaskCanvasRef].forEach((canvasRef) => {
       const offscreen = canvasRef.current;
       if (offscreen) {
@@ -272,14 +164,67 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
     }
   };
 
+  /** The browser or OS ended the camera (unplugged, taken by another app, permission revoked). */
+  const handleTrackEnded = () => {
+    if (!isMountedRef.current || !streamRef.current) return;
+    stopCamera();
+    updateStatus("The camera was disconnected or taken by another app. Press Start Camera to try again.");
+  };
+
   useEffect(() => {
+    let cancelled = false;
+    let retriedWithoutCors = false;
+    garmentRef.current = null;
+    garmentErrorRef.current = null;
+    setGarmentError(null);
+
+    const failGarment = (message: string) => {
+      garmentRef.current = null;
+      garmentErrorRef.current = message;
+      setGarmentError(message);
+    };
+
+    if (!garmentUrl) {
+      failGarment("This product has no try-on image. Live try-on is unavailable for it.");
+      return undefined;
+    }
+
     const garment = new Image();
     // Supabase Storage images are cross-origin; anonymous CORS lets the canvas
     // inspect PNG transparency so empty margins can be excluded during fitting.
     garment.crossOrigin = "anonymous";
     garment.decoding = "async";
-    garmentRef.current = garment;
+    garment.onload = () => {
+      if (cancelled) return;
+      if (garment.naturalWidth > 0 && garment.naturalHeight > 0) {
+        // Measure the garment once now, not inside the first camera frame.
+        getGarmentProfile(garment);
+        garmentRef.current = garment;
+        garmentErrorRef.current = null;
+        setGarmentError(null);
+      } else {
+        failGarment("The try-on image for this product is empty or invalid.");
+      }
+    };
+    garment.onerror = () => {
+      if (cancelled) return;
+      if (!retriedWithoutCors) {
+        // Retry once without CORS. The garment still draws; only transparency
+        // trimming is skipped if the browser blocks pixel inspection.
+        retriedWithoutCors = true;
+        garment.removeAttribute("crossorigin");
+        garment.src = garmentUrl;
+        return;
+      }
+      failGarment("The try-on image for this product could not be loaded. Check the product's try-on image URL.");
+    };
     garment.src = garmentUrl;
+
+    return () => {
+      cancelled = true;
+      garment.onload = null;
+      garment.onerror = null;
+    };
   }, [garmentUrl]);
 
   useEffect(() => {
@@ -375,9 +320,10 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
     }
 
     context.clearRect(0, 0, canvas.width, canvas.height);
+    let result: PoseLandmarkerResult | null = null;
     try {
       const frameTime = performance.now();
-      const result = landmarker.detectForVideo(video, frameTime);
+      result = landmarker.detectForVideo(video, frameTime);
 
       // Update the person segmentation mask at a moderate rate to reduce the
       // GPU-to-CPU transfer cost, while reusing the latest mask between updates.
@@ -413,196 +359,248 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
         segmentationUpdatedAtRef.current = 0;
       }
 
-      const rawPose = result.landmarks[0];
+      const detectedPose = result.landmarks[0];
       const previousPose = smoothedLandmarksRef.current;
-      const smoothing = 0.42;
-      const pose = rawPose?.map((point, index) => {
+      if (detectedPose) lastPoseAtRef.current = frameTime;
+      const pose = detectedPose?.map((point, index) => {
         const previous = previousPose?.[index];
+        const movement = previous ? Math.hypot(point.x - previous.x, point.y - previous.y) : 1;
+        // Small movements are treated as sensor noise and heavily damped
+        // (steady when standing still, even in a dim room); real movement
+        // follows quickly to limit lag. Low-confidence points are trusted less.
+        const baseSmoothing = movement < 0.006
+          ? 0.06
+          : Math.min(0.5, 0.1 + movement * 5);
+        const smoothing = (point.visibility ?? 1) < 0.5 ? baseSmoothing * 0.5 : baseSmoothing;
         return {
           ...point,
           x: previous ? previous.x + (point.x - previous.x) * smoothing : point.x,
           y: previous ? previous.y + (point.y - previous.y) * smoothing : point.y,
         };
-      });
+      }) ?? (previousPose && frameTime - lastPoseAtRef.current < 600 ? previousPose : undefined);
       smoothedLandmarksRef.current = pose
         ? pose.map(({ x, y, visibility }) => ({ x, y, visibility }))
         : null;
       const garment = garmentRef.current;
-      if (!pose || !garment?.complete || garment.naturalWidth === 0) {
-        updateStatus(!garment?.complete ? "Loading the selected garment overlay…" : "Step back until your shoulders and hips are visible.");
+      if (!garment || garment.naturalWidth === 0) {
+        updateStatus(garmentErrorRef.current ?? "Loading the selected garment overlay…");
+      } else if (!pose) {
+        poseLockedRef.current = false;
+        smoothedFitRef.current = {};
+        updateStatus("Step back until your shoulders and hips are visible.");
       } else {
         // MediaPipe pose landmark indexes: shoulders 11/12, hips 23/24,
         // knees 25/26, ankles 27/28. Tops and bottoms use different anchors.
         const leftShoulder = pose[11];
         const rightShoulder = pose[12];
-        const leftHip = pose[23];
-        const rightHip = pose[24];
+        let leftHip = pose[23];
+        let rightHip = pose[24];
         const leftKnee = pose[25];
         const rightKnee = pose[26];
         const leftAnkle = pose[27];
         const rightAnkle = pose[28];
-        const requiredPoints = [leftShoulder, rightShoulder, leftHip, rightHip];
-        const visible = requiredPoints.every((point) => (point.visibility ?? 1) >= 0.35);
+
+        const visibilityThreshold = poseLockedRef.current ? KEEP_VISIBILITY : START_VISIBILITY;
+        const pointVisible = (point: (typeof pose)[number] | undefined, threshold = KEEP_VISIBILITY) =>
+          Boolean(point && (point.visibility ?? 1) >= threshold);
+        const midpointX = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
+          ((a.x + b.x) / 2) * canvas.width;
+        const midpointY = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
+          ((a.y + b.y) / 2) * canvas.height;
+        const distance = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
+          Math.hypot((a.x - b.x) * canvas.width, (a.y - b.y) * canvas.height);
+
+        const { category: liveCategory, productName: liveProductName } = propsRef.current;
+        const normalizedCategory = `${liveCategory} ${liveProductName}`.toLowerCase();
+        const isDress = /\b(dress|dresses|gown|gowns|jumpsuit|romper)\b/.test(normalizedCategory);
+        const isOuterwear = /\b(outerwear|coat|coats|jacket|jackets|blazer|blazers|cardigan|cardigans|parka|parkas)\b/.test(normalizedCategory);
+        const isSkirt = /\b(skirt|skirts)\b/.test(normalizedCategory);
+        const isShorts = /\b(shorts|short)\b/.test(normalizedCategory);
+        const isPants = /\b(pants|trousers|jeans|leggings|joggers)\b/.test(normalizedCategory);
+        const isGenericBottom = /\b(bottom|bottoms)\b/.test(normalizedCategory);
+        // A dress named "... skirt dress" is still a dress.
+        const isBottom = !isDress && (isSkirt || isShorts || isPants || isGenericBottom);
+        // Tops and outerwear only need the shoulders: when the hips are hidden
+        // (sitting at a desk, dim light) estimate them from shoulder width.
+        // Bottoms and dresses still need real hip landmarks.
+        const needsHips = isBottom || isDress;
+        const shouldersVisible = [leftShoulder, rightShoulder]
+          .every((point) => pointVisible(point, visibilityThreshold));
+        const hipsVisible = [leftHip, rightHip]
+          .every((point) => pointVisible(point, visibilityThreshold));
+        if (!needsHips && shouldersVisible && !hipsVisible) {
+          const span = Math.hypot(leftShoulder.x - rightShoulder.x, (leftShoulder.y - rightShoulder.y) * (canvas.height / canvas.width));
+          const midX = (leftShoulder.x + rightShoulder.x) / 2;
+          const midY = (leftShoulder.y + rightShoulder.y) / 2;
+          const torsoDown = (span * 1.45 * canvas.width) / canvas.height;
+          const sideX = (leftShoulder.x - rightShoulder.x) * 0.31;
+          leftHip = { ...leftShoulder, x: midX + sideX, y: midY + torsoDown, visibility: 1 };
+          rightHip = { ...rightShoulder, x: midX - sideX, y: midY + torsoDown, visibility: 1 };
+        }
+        const requiredVisible = shouldersVisible && (hipsVisible || !needsHips);
+        // Reject geometry that cannot be a front-facing torso (sideways body,
+        // landmarks swapped or collapsed) instead of drawing a distorted garment.
+        const rawShoulderSpan = distance(leftShoulder, rightShoulder);
+        const rawTorso = midpointY(leftHip, rightHip) - midpointY(leftShoulder, rightShoulder);
+        const plausibleTorso =
+          rawShoulderSpan > canvas.width * 0.06 &&
+          rawTorso > rawShoulderSpan * 0.55 &&
+          rawTorso < rawShoulderSpan * 3.6;
+        const geometryOk = requiredVisible && plausibleTorso;
+        // Hysteresis plus a short grace period: once locked on, a few bad
+        // frames keep the last smoothed placement instead of flickering off.
+        if (geometryOk) lostFramesRef.current = 0;
+        else lostFramesRef.current += 1;
+        const visible = geometryOk ||
+          (poseLockedRef.current && lostFramesRef.current <= LOST_POSE_GRACE_FRAMES && smoothedFitRef.current.torsoLength !== undefined);
+        poseLockedRef.current = visible;
 
         if (!visible) {
-          updateStatus("Step back until your shoulders and hips are visible.");
+          smoothedFitRef.current = {};
+          updateStatus(requiredVisible
+            ? "Face the camera so your shoulders are square to the screen."
+            : needsHips
+              ? "Step back until your shoulders and hips are visible."
+              : "Step back until both shoulders are visible.");
         } else {
-          const normalizedCategory = `${category} ${productName}`.toLowerCase();
-          const isDress = /\b(dress|dresses|gown|gowns|jumpsuit|romper)\b/.test(normalizedCategory);
-          const isSkirt = /\b(skirt|skirts)\b/.test(normalizedCategory);
-          const isShorts = /\b(shorts|short)\b/.test(normalizedCategory);
-          const isPants = /\b(pants|trousers|jeans|leggings|joggers)\b/.test(normalizedCategory);
-          const isGenericBottom = /\b(bottom|bottoms)\b/.test(normalizedCategory);
-          const isBottom = isSkirt || isShorts || isPants || isGenericBottom;
 
-          const pointVisible = (point: (typeof pose)[number] | undefined) =>
-            Boolean(point && (point.visibility ?? 1) >= 0.35);
-          const midpointX = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
-            ((a.x + b.x) / 2) * canvas.width;
-          const midpointY = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
-            ((a.y + b.y) / 2) * canvas.height;
-          const distance = (a: (typeof pose)[number], b: (typeof pose)[number]) =>
-            Math.hypot((a.x - b.x) * canvas.width, (a.y - b.y) * canvas.height);
-
-          const centerX = midpointX(leftShoulder, rightShoulder);
-          const shoulderY = midpointY(leftShoulder, rightShoulder);
-          const hipX = midpointX(leftHip, rightHip);
-          const hipY = midpointY(leftHip, rightHip);
-          const torsoLength = Math.max(1, hipY - shoulderY);
-          const shoulderWidth = distance(leftShoulder, rightShoulder) * 1.85;
-          const landmarkHipWidth = distance(leftHip, rightHip) * 2.15;
-          const shoulderAngle = Math.atan2(
-            (rightShoulder.y - leftShoulder.y) * canvas.height,
-            (rightShoulder.x - leftShoulder.x) * canvas.width,
-          );
-          const hipAngle = Math.atan2(
-            (rightHip.y - leftHip.y) * canvas.height,
-            (rightHip.x - leftHip.x) * canvas.width,
-          );
-          const torsoCenterX = centerX * 0.65 + hipX * 0.35;
-          const bustY = shoulderY + torsoLength * 0.24;
-          const waistY = shoulderY + torsoLength * 0.76;
-          const segmentationForFit = segmentationCanvasRef.current;
-          // The size-chart reference guides relative bust/waist/hip fitting.
-          // Webcam pixels cannot identify exact centimeters or a reliable S-XXXL
-          // label without a known-distance calibration, so use silhouette ratios.
-          const bustSilhouette = getSilhouetteWidthAtY(
-            segmentationForFit, bustY / canvas.height, torsoCenterX / canvas.width,
-          );
-          const waistSilhouette = getSilhouetteWidthAtY(
-            segmentationForFit, waistY / canvas.height, torsoCenterX / canvas.width,
-          );
-          const hipSilhouette = getSilhouetteWidthAtY(
-            segmentationForFit, hipY / canvas.height, hipX / canvas.width,
-          );
-          const bustWidth = bustSilhouette ? bustSilhouette * canvas.width * 1.08 : shoulderWidth * 0.96;
-          const waistWidth = waistSilhouette ? waistSilhouette * canvas.width * 1.1 : landmarkHipWidth * 0.9;
-          const hipWidth = Math.max(
-            landmarkHipWidth,
-            hipSilhouette ? hipSilhouette * canvas.width * 1.1 : 0,
-          );
-          // Relative silhouette ratios gently adapt the overlay without assigning
-          // an unsupported clothing size from an uncalibrated webcam.
-          const bodyShapeRatio = Math.min(1.3, Math.max(0.75, hipWidth / Math.max(1, bustWidth)));
-          const topFitScale = Math.min(1.2, Math.max(1.02, 1.07 + (bodyShapeRatio - 1) * 0.3));
-          const dressFitScale = Math.min(1.22, Math.max(1.04, 1.1 + (bodyShapeRatio - 1) * 0.28));
-          const kneesVisible = pointVisible(leftKnee) && pointVisible(rightKnee);
-          const anklesVisible = pointVisible(leftAnkle) && pointVisible(rightAnkle);
-          const kneeY = kneesVisible ? midpointY(leftKnee, rightKnee) : hipY + hipWidth * 0.85;
-          const ankleY = anklesVisible ? midpointY(leftAnkle, rightAnkle) : kneeY + hipWidth * 0.9;
-
-          context.save();
-          context.globalAlpha = 0.96;
-
-          if (isBottom) {
-            // Pants, skirts and shorts share a waist anchor. Hip/waist silhouette
-            // estimates adapt width to the live body; category controls garment length.
-            const waistY = hipY - hipWidth * 0.12;
-            const bottomHeight = isPants
-              ? Math.max(ankleY - waistY, hipWidth * 1.55)
-              : isShorts
-                ? Math.max((kneeY - waistY) * 0.58, hipWidth * 0.68)
-                : Math.max((kneeY - waistY) * 0.92, hipWidth * 1.02);
-            const bottomWidth = isPants
-              ? Math.max(hipWidth * 1.04, waistWidth * 1.08, shoulderWidth * 0.7)
-              : Math.max(hipWidth * (isShorts ? 1.06 : 1.08), waistWidth * 1.08, shoulderWidth * 0.76);
-            const bottomWidthScale = isPants ? 1.02 : isShorts ? 1.04 : 1.05;
-
-            drawGarmentFit(
-              context,
-              garment,
-              hipX - bottomWidth / 2,
-              waistY,
-              bottomWidth,
-              bottomHeight,
-              bottomWidthScale,
-              "top",
-              hipAngle,
-            );
-            updateStatus(isPants
-              ? "Tracking your waist and legs."
-              : isShorts
-                ? "Tracking your waist and upper legs."
-                : "Tracking your waist and hips.");
-          } else if (isDress) {
-            // One-piece garments align at the shoulders and extend toward the
-            // knees when visible, otherwise use a torso-based lower-body estimate.
-            const dressBottomY = kneesVisible ? kneeY : hipY + torsoLength * 1.35;
-            const dressY = shoulderY - torsoLength * 0.06;
-            const dressHeight = Math.max(dressBottomY - dressY, torsoLength * 1.55);
-            const dressWidth = Math.max(shoulderWidth * 1.06, bustWidth * 1.08, waistWidth * 1.12, hipWidth * 1.12);
-
-            drawGarmentFit(
-              context,
-              garment,
-              torsoCenterX - dressWidth / 2,
-              dressY,
-              dressWidth,
-              dressHeight,
-              dressFitScale,
-              "top",
-              shoulderAngle,
-            );
-            updateStatus("Tracking your shoulders, waist, and lower body.");
-          } else {
-            // TOPS FITTING — prioritize shoulder landmarks.
-            // Avoid segmentation width because arms can inflate measurements.
-
-            const topY = shoulderY - torsoLength * 0.015;
-            const topWidth = shoulderWidth * 0.95;
-            const topHeight = Math.max(
-              torsoLength * 1.05,
-              shoulderWidth * 0.72,
-            );
-
-            drawGarmentFit(
-              context,
-              garment,
-              torsoCenterX - topWidth / 2,
-              topY,
-              topWidth,
-              topHeight,
-              1.0,
-              "top",
-              shoulderAngle,
-            );
-
-            updateStatus("Tracking your shoulders and upper body.");
-          }
-
-          // Draw the user's real arms back over the garment. Pose landmarks
-          // define a narrow arm corridor; the segmentation mask removes the
-          // surrounding background so only the person is composited in front.
-          const segmentationCanvas = segmentationCanvasRef.current;
           const leftElbow = pose[13];
           const rightElbow = pose[14];
           const leftWrist = pose[15];
           const rightWrist = pose[16];
-          const hasArmLandmarks =
-            (pointVisible(leftElbow) || pointVisible(leftWrist)) ||
-            (pointVisible(rightElbow) || pointVisible(rightWrist));
+          const rawShoulderY = midpointY(leftShoulder, rightShoulder);
+          // Raising the arms lifts and widens the shoulder landmarks. Follow
+          // position changes, but hold the garment's size and shape steady
+          // instead of stretching it after the arms.
+          const armsRaised = [leftElbow, rightElbow, leftWrist, rightWrist].some(
+            (point) => pointVisible(point, ARM_VISIBILITY) && point!.y * canvas.height < rawShoulderY,
+          );
+          const sizeRate = armsRaised ? 0.03 : 0.12;
+          // During the grace period after a bad frame, hold the last placement.
+          const fitMeasure = (key: string, value: number, amount: number) =>
+            smoothFitMeasurement(key, value, geometryOk ? amount : 0);
 
-          if (segmentationCanvas && hasArmLandmarks) {
+          const shoulderCenterX = fitMeasure("shoulderX", midpointX(leftShoulder, rightShoulder), 0.3);
+          const shoulderY = fitMeasure("shoulderY", rawShoulderY, armsRaised ? 0.1 : 0.3);
+          const hipCenterX = fitMeasure("hipX", midpointX(leftHip, rightHip), 0.3);
+          const hipY = fitMeasure("hipY", midpointY(leftHip, rightHip), 0.3);
+          const torsoLength = fitMeasure("torsoLength", Math.max(1, hipY - shoulderY), sizeRate);
+          const jointSpan = fitMeasure("jointSpan", distance(leftShoulder, rightShoulder), sizeRate);
+          const shoulderWidth = jointSpan * 1.22;
+          const landmarkHipWidth = fitMeasure("hipLandmarks", distance(leftHip, rightHip) * 1.3, sizeRate);
+          const deadband = (tilt: number) =>
+            Math.abs(tilt) < TILT_DEADBAND ? 0 : tilt - Math.sign(tilt) * TILT_DEADBAND;
+          const shoulderTilt = fitMeasure("shoulderTilt", deadband(imageTilt(
+            leftShoulder.x * canvas.width, leftShoulder.y * canvas.height,
+            rightShoulder.x * canvas.width, rightShoulder.y * canvas.height,
+          )), 0.15);
+          const hipTilt = fitMeasure("hipTilt", deadband(imageTilt(
+            leftHip.x * canvas.width, leftHip.y * canvas.height,
+            rightHip.x * canvas.width, rightHip.y * canvas.height,
+          )), 0.15);
+          const torsoCenterX = shoulderCenterX * 0.65 + hipCenterX * 0.35;
+          const waistY = shoulderY + torsoLength * 0.62;
+          const segmentationForFit = segmentationCanvasRef.current;
+          // The size-chart reference guides relative waist/hip fitting.
+          // Webcam pixels cannot identify exact centimeters or a reliable S-XXXL
+          // label without a known-distance calibration, so use silhouette ratios.
+          const waistSilhouette = getSilhouetteWidthAtY(
+            segmentationForFit, waistY / canvas.height, torsoCenterX / canvas.width,
+          );
+          const hipSilhouette = getSilhouetteWidthAtY(
+            segmentationForFit, hipY / canvas.height, hipCenterX / canvas.width,
+          );
+          const clampWidth = (value: number, minimum: number, maximum: number) =>
+            Math.max(minimum, Math.min(maximum, value));
+          // Arms resting against the sides (or a hand on the waist) merge into
+          // the torso silhouette, so keep each width inside a band around the
+          // shoulder/hip landmarks.
+          const waistWidth = fitMeasure("waistWidth", clampWidth(
+            waistSilhouette ? waistSilhouette * canvas.width : landmarkHipWidth * 0.82,
+            shoulderWidth * 0.58,
+            shoulderWidth * 0.74,
+          ), sizeRate * 0.6);
+          const hipWidth = fitMeasure("hipWidth", clampWidth(
+            hipSilhouette ? hipSilhouette * canvas.width : landmarkHipWidth,
+            landmarkHipWidth * 0.9,
+            Math.min(landmarkHipWidth * 1.35, shoulderWidth * 1.25),
+          ), sizeRate * 0.6);
+          const kneesVisible = pointVisible(leftKnee) && pointVisible(rightKnee);
+          const anklesVisible = pointVisible(leftAnkle) && pointVisible(rightAnkle);
+          const ankleY = anklesVisible ? midpointY(leftAnkle, rightAnkle) : null;
+
+          const body: BodyFrame = {
+            shoulderCenterX,
+            shoulderY,
+            hipCenterX,
+            hipY,
+            jointSpan,
+            torsoLength,
+            waistWidth,
+            hipWidth,
+            shoulderTilt,
+            hipTilt,
+          };
+          const profile = getGarmentProfile(garment);
+
+          // Horizontal band the garment covers, used for arm compositing below.
+          let garmentLeft: number;
+          let garmentRight: number;
+          let garmentTop: number;
+          let garmentBottom: number;
+
+          context.save();
+          context.globalAlpha = 1;
+
+          if (isBottom) {
+            const kind = isPants ? "pants" : isShorts ? "shorts" : "skirt";
+            const fit = computeLowerBodyFit(kind, profile, body, ankleY);
+            drawGarmentRect(context, profile, fit);
+            garmentLeft = fit.centerX - fit.width / 2;
+            garmentRight = fit.centerX + fit.width / 2;
+            garmentTop = fit.topY;
+            garmentBottom = fit.topY + fit.height;
+            updateStatus(isPants
+              ? anklesVisible ? "Tracking your waist and legs." : "Tracking your waist. Step back to show your ankles for full-length fit."
+              : isShorts
+                ? "Tracking your waist and upper legs."
+                : kneesVisible ? "Tracking your waist and hips." : "Tracking your waist and hips. Step back to see the full skirt length.");
+          } else {
+            const kind = isDress ? "dress" : isOuterwear ? "outerwear" : "top";
+            const fit = computeUpperBodyFit(kind, profile, body);
+            drawGarmentWarp(context, profile, fit);
+            // Arms in front of the body are only those over the garment's torso.
+            garmentLeft = shoulderCenterX - jointSpan * 0.42;
+            garmentRight = shoulderCenterX + jointSpan * 0.42;
+            garmentTop = fit.topY;
+            garmentBottom = fit.topY + fit.height;
+            updateStatus(armsRaised
+              ? "Arms raised: keeping the garment shape steady."
+              : isDress
+                ? "Tracking your shoulders, waist, and lower body."
+                : isOuterwear
+                  ? "Tracking your shoulders, chest, and waist."
+                  : "Tracking your shoulders and upper body.");
+          }
+
+          // Draw the user's real forearms and hands back over the garment, but
+          // only where they are in front of it (e.g. a hand across the waist).
+          // Upper arms and arms hanging at the sides are left under the
+          // garment so its sleeves are not cut away. The segmentation mask
+          // removes the background so only the person is composited.
+          const segmentationCanvas = segmentationCanvasRef.current;
+          type PosePoint = NonNullable<(typeof pose)[number]>;
+          const forearmInFront = (elbow: PosePoint | undefined, wrist: PosePoint | undefined) => {
+            if (!pointVisible(elbow, ARM_VISIBILITY) || !pointVisible(wrist, ARM_VISIBILITY)) return false;
+            const wx = wrist!.x * canvas.width;
+            const wy = wrist!.y * canvas.height;
+            return wx > garmentLeft && wx < garmentRight && wy > garmentTop && wy < garmentBottom;
+          };
+          const forearms: Array<[PosePoint, PosePoint]> = [];
+          if (forearmInFront(leftElbow, leftWrist)) forearms.push([leftElbow!, leftWrist!]);
+          if (forearmInFront(rightElbow, rightWrist)) forearms.push([rightElbow!, rightWrist!]);
+
+          if (segmentationCanvas && forearms.length > 0) {
             const armMaskCanvas = armMaskCanvasRef.current ?? document.createElement("canvas");
             const personLayerCanvas = personLayerCanvasRef.current ?? document.createElement("canvas");
             armMaskCanvasRef.current = armMaskCanvas;
@@ -621,68 +619,98 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
               armMaskContext.strokeStyle = "rgba(255, 255, 255, 1)";
               armMaskContext.lineCap = "round";
               armMaskContext.lineJoin = "round";
-              armMaskContext.lineWidth = Math.max(18, shoulderWidth * 0.17);
-
-              type PosePoint = NonNullable<(typeof pose)[number]>;
-              const drawArmCorridor = (
-                shoulder: PosePoint,
-                elbow: PosePoint | undefined,
-                wrist: PosePoint | undefined,
-              ) => {
-                // Tell TypeScript that the filter removes undefined landmarks.
-                const points: PosePoint[] = [shoulder, elbow, wrist].filter(
-                  (point): point is PosePoint => pointVisible(point),
-                );
-                const firstPoint = points[0];
-                if (points.length < 2 || !firstPoint) return;
-
+              armMaskContext.lineWidth = Math.max(18, jointSpan * 0.3);
+              forearms.forEach(([elbow, wrist]) => {
+                // Extend past the wrist so the hand is included.
+                const handX = wrist.x + (wrist.x - elbow.x) * 0.45;
+                const handY = wrist.y + (wrist.y - elbow.y) * 0.45;
                 armMaskContext.beginPath();
-                armMaskContext.moveTo(
-                  firstPoint.x * canvas.width,
-                  firstPoint.y * canvas.height,
-                );
-                points.slice(1).forEach((point) => {
-                  armMaskContext.lineTo(point.x * canvas.width, point.y * canvas.height);
-                });
+                armMaskContext.moveTo(elbow.x * canvas.width, elbow.y * canvas.height);
+                armMaskContext.lineTo(handX * canvas.width, handY * canvas.height);
                 armMaskContext.stroke();
-              };
-
-              drawArmCorridor(leftShoulder, leftElbow, leftWrist);
-              drawArmCorridor(rightShoulder, rightElbow, rightWrist);
+              });
 
               personLayerContext.clearRect(0, 0, canvas.width, canvas.height);
               personLayerContext.globalCompositeOperation = "source-over";
               personLayerContext.drawImage(video, 0, 0, canvas.width, canvas.height);
-              // Intersect the person segmentation with the arm corridor.
-              // Keep destination-in active for BOTH masks so the user's actual
-              // arm pixels are composited, not the white corridor drawing itself.
+              // Intersect the person segmentation with the forearm corridor.
               personLayerContext.globalCompositeOperation = "destination-in";
               personLayerContext.drawImage(segmentationCanvas, 0, 0, canvas.width, canvas.height);
               personLayerContext.drawImage(armMaskCanvas, 0, 0);
               personLayerContext.globalCompositeOperation = "source-over";
 
-              context.globalAlpha = 1;
               context.drawImage(personLayerCanvas, 0, 0, canvas.width, canvas.height);
-              context.globalAlpha = 0.96;
             }
           }
 
           context.restore();
         }
       }
-      result.close();
+      errorCountRef.current = 0;
     } catch {
-      updateStatus("Pose tracking stopped unexpectedly. Stop the camera and try again.");
-      stopCamera();
-      return;
+      // A single bad frame should not end the session. Stop only if frames keep failing.
+      errorCountRef.current += 1;
+      if (errorCountRef.current >= MAX_CONSECUTIVE_FRAME_ERRORS) {
+        updateStatus("Pose tracking stopped unexpectedly. Stop the camera and try again.");
+        stopCamera();
+        return;
+      }
+    } finally {
+      // Always release the native result, including on a failed frame.
+      result?.close();
     }
     frameRef.current = requestAnimationFrame(renderFrame);
   };
 
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+        // Keep the active stream and pose model alive while the shopper checks
+        // another tab. Resume the same pipeline when this page becomes visible.
+        return;
+      }
+
+      const stream = streamRef.current;
+      if (!stream || !landmarkerRef.current || frameRef.current !== null) return;
+
+      // The browser may have ended the camera while the tab was in the background.
+      const track = stream.getVideoTracks()[0];
+      if (!track || track.readyState === "ended") {
+        stopCamera();
+        updateStatus("The camera stopped while this tab was hidden. Press Start Camera to resume.");
+        return;
+      }
+
+      // Drop pre-hide pose history so the garment does not jump from stale data.
+      resetTrackingState();
+      const resume = () => {
+        if (frameRef.current === null && streamRef.current && landmarkerRef.current) {
+          frameRef.current = requestAnimationFrame(renderFrame);
+        }
+      };
+      const video = videoRef.current;
+      if (video?.paused) {
+        video.play().then(resume).catch(() => {
+          stopCamera();
+          updateStatus("The camera paused while this tab was hidden. Press Start Camera to resume.");
+        });
+      } else {
+        resume();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    // The stream, landmarker, and frame loop are refs owned by this modal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const startCamera = async () => {
     if (running || startInProgressRef.current) return;
     if (!window.isSecureContext) {
-      updateStatus("Live camera requires HTTPS or localhost. On this laptop, test with http://localhost; on a phone, use the published HTTPS address.");
+      updateStatus("Camera is blocked on this HTTP or Messenger preview page. On your phone, open the published HTTPS link in Chrome or Safari. An address like 192.168.x.x cannot use the camera; localhost works only on the same computer.");
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -693,6 +721,13 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
     startInProgressRef.current = true;
     setStarting(true);
     updateStatus("Requesting camera permission…");
+
+    // Never hold two webcam streams: release any leftover stream first.
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    resetTrackingState();
 
     try {
       if ("permissions" in navigator) {
@@ -716,6 +751,7 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
       setCameraZoom(1);
       setHardwareZoomActive(false);
       const videoTrack = stream.getVideoTracks()[0];
+      videoTrack?.addEventListener("ended", handleTrackEnded);
       try {
         const capabilities = videoTrack?.getCapabilities() as (MediaTrackCapabilities & { zoom?: { min: number; max: number; step?: number } }) | undefined;
         setHardwareZoomRange(capabilities?.zoom ? { min: capabilities.zoom.min, max: capabilities.zoom.max } : null);
@@ -763,36 +799,44 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
         return;
       }
 
-      const modelAssetPath =
-        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task";
-      const createLandmarker = (delegate: "GPU" | "CPU", outputSegmentationMasks: boolean) =>
+      // The "full" pose model gives steadier landmarks than "lite" (less
+      // shaking, especially in dim light). Fall back to lite if it cannot run.
+      const modelPath = (variant: "full" | "lite") =>
+        `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${variant}/float16/latest/pose_landmarker_${variant}.task`;
+      const createLandmarker = (variant: "full" | "lite", delegate: "GPU" | "CPU", outputSegmentationMasks: boolean) =>
         PoseLandmarker.createFromOptions(vision, {
           runningMode: "VIDEO" as const,
           numPoses: 1,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
           outputSegmentationMasks,
-          baseOptions: { modelAssetPath, delegate },
+          baseOptions: { modelAssetPath: modelPath(variant), delegate },
         });
 
-      let landmarker: PoseLandmarker;
-      try {
-        landmarker = await createLandmarker("GPU", true);
-      } catch {
+      const attempts: Array<["full" | "lite", "GPU" | "CPU", boolean]> = [
+        ["full", "GPU", true],
+        ["lite", "GPU", true],
+        ["lite", "CPU", true],
+        // Keep a pose-only camera working where segmentation masks are unavailable.
+        ["lite", "GPU", false],
+        ["lite", "CPU", false],
+      ];
+      let landmarker: PoseLandmarker | null = null;
+      let lastLandmarkerError: unknown = null;
+      for (const [variant, delegate, masks] of attempts) {
         if (!isMountedRef.current) {
           stopCamera(false);
           return;
         }
         try {
-          landmarker = await createLandmarker("CPU", true);
-        } catch {
-          // Keep the original pose-only camera working on devices whose
-          // browser/runtime cannot provide segmentation masks.
-          try {
-            landmarker = await createLandmarker("GPU", false);
-          } catch {
-            landmarker = await createLandmarker("CPU", false);
-          }
+          landmarker = await createLandmarker(variant, delegate, masks);
+          break;
+        } catch (attemptError) {
+          lastLandmarkerError = attemptError;
         }
       }
+      if (!landmarker) throw lastLandmarkerError ?? new Error("Body tracking could not start on this device.");
 
       if (!isMountedRef.current) {
         landmarker.close();
@@ -818,13 +862,24 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
     }
   };
 
+  // Show a garment-image problem even before the camera is started.
+  const shownStatus = !running && garmentError ? garmentError : status;
+  const zoomModeLabel = `${hardwareZoomActive
+    ? "Device camera zoom"
+    : cameraZoom > 1
+      ? "Fit-to-frame zoom"
+      : "Standard camera view"}${hardwareZoomRange ? " · hardware supported" : " · hardware zoom unavailable"}`;
+
   return (
-    <div className="tryon-backdrop" role="dialog" aria-modal="true" aria-label={`Live try-on for ${productName}`}>
+    <div className="tryon-backdrop" role="dialog" aria-modal="true" aria-label={`Virtual try-on for ${productName}`}>
       <div className="tryon-panel">
-        <header>
-          <div>
-            <span className="eyebrow">LIVE FIT STUDIO</span>
-            <h2>{productName}</h2>
+        <header className="tryon-header">
+          <div className="tryon-header__product">
+            <img src={garmentUrl} alt="" />
+            <div>
+              <span className="eyebrow">LIVE FIT STUDIO</span>
+              <h2>{productName}</h2>
+            </div>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close try-on">
             <X />
@@ -845,40 +900,42 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
           {!running && (
             <div className="camera-placeholder">
               <Camera size={34} strokeWidth={1.2} />
-              <strong>Front camera preview</strong>
-              <p>Your camera starts only when you choose.</p>
+              <strong>Live fitting room</strong>
+              <p>Press Start Camera, then stand 2–3 steps back so your shoulders and hips are in the frame.</p>
             </div>
           )}
         </div>
-        <div className="tryon-zoom-controls" aria-label="Camera zoom controls">
-          <button
-            type="button"
-            aria-label="Zoom out"
-            onClick={() => void applyCameraZoom(cameraZoom - 0.1)}
-            disabled={cameraZoom <= (hardwareZoomRange?.min ?? 1)}
-          >
-            <ZoomOut size={17} /> <span>Zoom out</span>
-          </button>
-          <strong>{cameraZoom.toFixed(1)}x</strong>
-          <button type="button" aria-label="Zoom in" onClick={() => void applyCameraZoom(cameraZoom + 0.1)} disabled={cameraZoom >= 1.5}>
-            <ZoomIn size={17} /> <span>Zoom in</span>
-          </button>
-          <button type="button" aria-label="Reset camera zoom" onClick={() => void applyCameraZoom(1)}>
-            <RotateCcw size={16} /> <span>Reset</span>
-          </button>
-          <small>
-            {hardwareZoomActive
-              ? "Device camera zoom"
-              : cameraZoom > 1
-                ? "Fit-to-frame zoom"
-                : "Standard camera view"}
-            {hardwareZoomRange ? " · hardware supported" : " · hardware zoom unavailable"}
-          </small>
-        </div>
-        <div className="tryon-status">
-          <Move size={17} /> <span>{status}</span>
-        </div>
-        <div className="tryon-actions">
+        <div className="tryon-controls">
+          <div className="tryon-zoom-controls" role="group" aria-label="Camera zoom controls">
+            <button
+              type="button"
+              aria-label="Zoom out"
+              title="Zoom out"
+              onClick={() => void applyCameraZoom(cameraZoom - 0.1)}
+              disabled={!running || cameraZoom <= (hardwareZoomRange?.min ?? 1)}
+            >
+              <ZoomOut size={17} />
+            </button>
+            <strong title={zoomModeLabel} aria-live="polite">{cameraZoom.toFixed(1)}x</strong>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              title="Zoom in"
+              onClick={() => void applyCameraZoom(cameraZoom + 0.1)}
+              disabled={!running || cameraZoom >= 1.5}
+            >
+              <ZoomIn size={17} />
+            </button>
+            <button
+              type="button"
+              aria-label="Reset camera zoom"
+              title="Reset zoom"
+              onClick={() => void applyCameraZoom(1)}
+              disabled={!running || cameraZoom === 1}
+            >
+              <RotateCcw size={16} />
+            </button>
+          </div>
           <button
             className={`button ${running ? "button--outline" : "button--dark"}`}
             disabled={starting}
@@ -887,11 +944,13 @@ export function VirtualTryOn({ garmentUrl, productName, category = "", onClose }
             {running ? <CameraOff size={17} /> : <Camera size={17} />}
             {starting ? "PREPARING…" : running ? "STOP CAMERA" : "START CAMERA"}
           </button>
-          <small>
-            <ShieldCheck size={14} /> Pose tracking runs in your browser. No camera image is
-            uploaded.
-          </small>
         </div>
+        <div className="tryon-status" role={garmentError ? "alert" : "status"}>
+          <Move size={17} /> <span>{shownStatus}</span>
+        </div>
+        <p className="tryon-privacy">
+          <ShieldCheck size={14} /> Pose tracking runs in your browser. No camera image is uploaded.
+        </p>
       </div>
     </div>
   );
