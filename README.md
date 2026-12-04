@@ -7,7 +7,7 @@ BS Information Technology, ACLC College of Mandaue
 
 ## Live System and APK
 
-- **Android APK:** download `app-debug.apk` from the [Releases page](https://github.com/SARRAGA-ALYSSA03/DIANE-Clothing-Shop-Final-2026/releases).
+- **Android APK:** download `app-debug.apk` from the [Releases page](https://github.com/lalay03/DIANE-Clothing-Shop-Final-2026/releases).
 - **Web version:** run locally with the steps in [Installation and Setup](#installation-and-setup).
 
 ## Project Overview
@@ -84,7 +84,7 @@ Before installing the project, prepare the following:
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/SARRAGA-ALYSSA03/DIANE-Clothing-Shop-Final-2026.git
+git clone https://github.com/lalay03/DIANE-Clothing-Shop-Final-2026.git
 ```
 
 ### 2. Open the Project Folder
@@ -244,7 +244,7 @@ DIANE-Clothing-Shop-Final-2026/
 
 GitHub Repository:
 
-https://github.com/SARRAGA-ALYSSA03/DIANE-Clothing-Shop-Final-2026
+https://github.com/lalay03/DIANE-Clothing-Shop-Final-2026
 
 ## Project Purpose
 
