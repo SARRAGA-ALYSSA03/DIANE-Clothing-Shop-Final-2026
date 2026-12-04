@@ -50,7 +50,7 @@ The system includes product browsing, shopping cart, checkout, demo payment proc
 - Smooths landmark noise to reduce shaking, and keeps the garment in place during brief tracking loss.
 - For tops and outerwear, only the shoulders need to be visible (for example, when seated at a desk).
 - Shows the shopper's hands in front of the garment when they cross the body.
-- Zoom controls from "Full" (whole camera frame) up to 2x.
+- Zoom in and out controls (available while the camera is on).
 - The try-on stays open when switching browser tabs and resumes tracking on return.
 
 **How to use:** open a product with a try-on image, select **Live Virtual Try-On**, press **Start Camera**, allow camera access, and stand 2 to 3 steps back in good lighting so your shoulders (and hips, for bottoms and dresses) are visible.
